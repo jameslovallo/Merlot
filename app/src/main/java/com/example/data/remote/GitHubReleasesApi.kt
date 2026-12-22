@@ -33,9 +33,6 @@ interface GitHubReleasesApi {
 
     @GET("repos/Kron4ek/Wine-Builds/releases/latest")
     suspend fun latestWineBuilds(): GitHubRelease
-
-    @GET("repos/brunodev85/winlator/releases/latest")
-    suspend fun latestWinlator(): GitHubRelease
 }
 
 object GitHubReleasesClient {

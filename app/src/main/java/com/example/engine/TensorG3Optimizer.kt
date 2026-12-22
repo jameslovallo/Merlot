@@ -14,14 +14,6 @@ import kotlin.math.roundToInt
 
 object TensorG3Optimizer {
 
-    private val knownRunnerPackages = listOf(
-        "com.winlator" to "Winlator",
-        "com.winlator.glibc" to "Winlator Glibc",
-        "com.winlator.frost" to "Winlator Frost",
-        "app.gamenative" to "GameNative",
-        "com.micewine.emu" to "MiceWine"
-    )
-
     fun probeHardware(context: Context): HardwareCapabilities {
         val pm = context.packageManager
         val vulkanVersion = pm.systemAvailableFeatures
@@ -68,17 +60,7 @@ object TensorG3Optimizer {
         val freqs = readCpuMaxFrequenciesMhz(coreCount)
         val bigMask = computeBigCoreAffinityMask(freqs, isTensorG3)
 
-        val runtimeDir = File(context.filesDir, "runtime")
-        val bundledRuntimePresent = runtimeDir.exists() &&
-            File(runtimeDir, "wine").exists() &&
-            File(runtimeDir, "box64").exists()
-
-        val installedRunners = knownRunnerPackages.mapNotNull { (pkg, label) ->
-            val hasApp = runCatching {
-                pm.getLaunchIntentForPackage(pkg) != null
-            }.getOrDefault(false)
-            if (hasApp) "$label ($pkg)" else null
-        }
+        val bundledRuntimePresent = RuntimeManager.hasBundledNativeRuntime(context)
 
         val gpuDriverNote = if (isTensorG3) {
             "Arm Immortalis-G715s MC10 · Proprietary Vulkan ICD"
@@ -98,8 +80,7 @@ object TensorG3Optimizer {
             cpuMaxFreqMhz = freqs,
             bigCoreMaskHex = bigMask,
             gpuDriverNote = gpuDriverNote,
-            bundledRuntimePresent = bundledRuntimePresent,
-            installedExternalRunners = installedRunners
+            bundledRuntimePresent = bundledRuntimePresent
         )
     }
 

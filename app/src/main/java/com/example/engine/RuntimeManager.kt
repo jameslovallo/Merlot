@@ -38,20 +38,44 @@ data class StagedRuntimeArchive(
 
 data class RuntimeSetupState(
     val isChecking: Boolean = false,
+    val isInstalling: Boolean = false,
+    val installProgress: Float = 0f,
+    val installStep: String? = null,
     val error: String? = null,
     val wineRelease: RuntimeReleaseInfo? = null,
     val box64Release: RuntimeReleaseInfo? = null,
-    val winlatorRelease: RuntimeReleaseInfo? = null,
     val stagedArchives: List<StagedRuntimeArchive> = emptyList(),
     val nativeLibsPresent: Boolean = false,
+    val runtimeReady: Boolean = false,
+    val bundledComponents: List<BundledRuntimeComponent> = emptyList(),
+    val bundledLibraryCount: Int = 0,
+    val bundledGeneratedAt: Long? = null,
     val manifestSavedAt: Long? = null
 )
 
 object RuntimeManager {
     private const val MAX_HASH_BYTES = 16L * 1024L * 1024L
 
-    private fun runtimeDir(context: Context): File =
+    private val requiredRootfsDirs = listOf(
+        "opt/wine/bin",
+        "opt/wine/lib/wine/aarch64-unix",
+        "opt/wine/lib/wine/aarch64-windows",
+        "opt/wine/lib/wine/i386-windows",
+        "opt/wine/share",
+        "opt/box64",
+        "tmp",
+        "proc",
+        "dev",
+        "sys",
+        "etc",
+        "home/merlot"
+    )
+
+    fun runtimeDir(context: Context): File =
         File(context.filesDir, "runtime").apply { mkdirs() }
+
+    fun rootfsDir(context: Context): File =
+        File(runtimeDir(context), "rootfs").apply { mkdirs() }
 
     private fun manifestFile(context: Context): File =
         File(runtimeDir(context), "release_manifest.json")
@@ -59,13 +83,93 @@ object RuntimeManager {
     private fun archivesFile(context: Context): File =
         File(runtimeDir(context), "staged_archives.json")
 
+    private fun installedBundleFile(context: Context): File =
+        File(runtimeDir(context), "installed_bundle.json")
+
+    /**
+     * True when the APK carries the bundled runtime libraries (PRoot, Wine, Box64).
+     */
     fun hasBundledNativeRuntime(context: Context): Boolean {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val hasWine = File(nativeDir, "libwine.so").exists() ||
-            File(context.filesDir, "runtime/wine").exists()
-        val hasBox64 = File(nativeDir, "libbox64.so").exists() ||
-            File(context.filesDir, "runtime/box64").exists()
-        return hasWine && hasBox64
+        val nativeDir = RuntimeBundle.nativeLibDir(context)
+        return File(nativeDir, RuntimeBundle.PROOT_LIB).exists() &&
+            File(nativeDir, RuntimeBundle.WINE_LIB).exists() &&
+            File(nativeDir, RuntimeBundle.BOX64_LIB).exists()
+    }
+
+    /**
+     * True when the bundled binaries are present and their data files are unpacked into the
+     * PRoot root filesystem. In-app sessions can start only when this is true.
+     */
+    fun isBundledRuntimeReady(context: Context): Boolean {
+        val bundle = RuntimeBundle.load(context) ?: return false
+        val installed = runCatching {
+            val file = installedBundleFile(context)
+            if (!file.exists()) null else JSONObject(file.readText())
+        }.getOrNull() ?: return false
+        if (installed.optLong("generatedAt") != bundle.generatedAt || bundle.generatedAt <= 0L) {
+            return false
+        }
+        val nativeDir = RuntimeBundle.nativeLibDir(context)
+        if (!File(nativeDir, RuntimeBundle.PROOT_LIB).exists()) return false
+        if (!File(nativeDir, RuntimeBundle.WINE_LIB).exists()) return false
+        val rootfs = rootfsDir(context)
+        if (!File(rootfs, "opt/wine/share/wine/wine.inf").exists()) return false
+        return requiredRootfsDirs.all { File(rootfs, it).isDirectory }
+    }
+
+    /**
+     * Unpacks the bundled runtime data files from APK assets into the PRoot root filesystem and
+     * records the installed bundle version. Runs fully on-device, no network needed.
+     */
+    suspend fun installBundledRuntime(
+        context: Context,
+        onProgress: (step: String, progress: Float) -> Unit
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bundle = RuntimeBundle.load(context)
+                ?: error("This APK has no bundled runtime manifest (assets/runtime/bundle.json).")
+            val nativeDir = RuntimeBundle.nativeLibDir(context)
+            val missing = listOf(RuntimeBundle.PROOT_LIB, RuntimeBundle.WINE_LIB, RuntimeBundle.BOX64_LIB)
+                .firstOrNull { !File(nativeDir, it).exists() }
+            if (missing != null) {
+                error("Bundled runtime library $missing is missing from this APK.")
+            }
+
+            onProgress("Preparing root filesystem…", 0.04f)
+            val rootfs = rootfsDir(context)
+            requiredRootfsDirs.forEach { File(rootfs, it).mkdirs() }
+            File(runtimeDir(context), "tmp").mkdirs()
+
+            val total = bundle.dataFiles.size.coerceAtLeast(1)
+            bundle.dataFiles.forEachIndexed { index, assetPath ->
+                val relative = assetPath.removePrefix("runtime/data/")
+                val out = File(rootfs, relative)
+                out.parentFile?.mkdirs()
+                context.assets.open(assetPath).use { input ->
+                    out.outputStream().use { output -> input.copyTo(output) }
+                }
+                onProgress(
+                    "Unpacking ${relative.substringAfterLast('/')}…",
+                    0.05f + ((index + 1).toFloat() / total) * 0.9f
+                )
+            }
+
+            val installed = JSONObject().apply {
+                put("generatedAt", bundle.generatedAt)
+                put("installedAt", System.currentTimeMillis())
+                put("components", JSONArray().apply {
+                    bundle.components.forEach { component ->
+                        put(JSONObject().apply {
+                            put("id", component.id)
+                            put("version", component.version)
+                        })
+                    }
+                })
+            }
+            installedBundleFile(context).writeText(installed.toString(2))
+            onProgress("Bundled runtime ready", 1f)
+            Unit
+        }
     }
 
     fun loadLocalState(context: Context): RuntimeSetupState {
@@ -92,12 +196,18 @@ object RuntimeManager {
             }
         }.getOrDefault(emptyList())
 
+        val bundle = RuntimeBundle.load(context)
+        val nativePresent = hasBundledNativeRuntime(context)
+
         return RuntimeSetupState(
             wineRelease = manifest?.optJSONObject("wine")?.let(::parseReleaseInfo),
             box64Release = manifest?.optJSONObject("box64")?.let(::parseReleaseInfo),
-            winlatorRelease = manifest?.optJSONObject("winlator")?.let(::parseReleaseInfo),
             stagedArchives = archives,
-            nativeLibsPresent = hasBundledNativeRuntime(context),
+            nativeLibsPresent = nativePresent,
+            runtimeReady = isBundledRuntimeReady(context),
+            bundledComponents = bundle?.components.orEmpty(),
+            bundledLibraryCount = bundle?.libs?.size ?: 0,
+            bundledGeneratedAt = bundle?.generatedAt?.takeIf { it > 0L },
             manifestSavedAt = manifest?.optLong("savedAt")?.takeIf { it > 0L }
         )
     }
@@ -107,19 +217,15 @@ object RuntimeManager {
             runCatching {
                 val box64 = GitHubReleasesClient.api.latestBox64()
                 val wine = GitHubReleasesClient.api.latestWineBuilds()
-                val winlator = runCatching { GitHubReleasesClient.api.latestWinlator() }.getOrNull()
 
                 val wineAsset = selectBestWineAsset(wine.assets)
                 val box64Asset = box64.assets.firstOrNull {
                     it.name.lowercase().contains("arm64") || it.name.lowercase().contains("aarch64")
                 } ?: box64.assets.firstOrNull()
-                val winlatorAsset = winlator?.assets?.firstOrNull {
-                    it.name.lowercase().endsWith(".apk")
-                } ?: winlator?.assets?.firstOrNull()
 
                 val wineInfo = RuntimeReleaseInfo(
                     componentId = "wine_wow64",
-                    title = "Wine WoW64",
+                    title = "Wine WoW64 (Upstream)",
                     repo = "Kron4ek/Wine-Builds",
                     tagName = wine.tagName.ifBlank { "latest" },
                     publishedDate = wine.publishedAt?.take(10).orEmpty(),
@@ -127,12 +233,12 @@ object RuntimeManager {
                     recommendedAssetName = wineAsset?.name,
                     recommendedAssetSizeBytes = wineAsset?.size ?: 0L,
                     recommendedAssetUrl = wineAsset?.browserDownloadUrl,
-                    architectureNote = "Pure 64-bit WoW64 recommended for ARM64-only Tensor G3"
+                    architectureNote = "Reference upstream build. Merlot runs the bundled Proton ARM64EC package inside the app."
                 )
 
                 val box64Info = RuntimeReleaseInfo(
                     componentId = "box64",
-                    title = "Box64",
+                    title = "Box64 (Upstream)",
                     repo = "ptitSeb/box64",
                     tagName = box64.tagName.ifBlank { "latest" },
                     publishedDate = box64.publishedAt?.take(10).orEmpty(),
@@ -143,38 +249,20 @@ object RuntimeManager {
                     architectureNote = "Includes DynaCache for faster shader & JIT startup"
                 )
 
-                val winlatorInfo = winlator?.let {
-                    RuntimeReleaseInfo(
-                        componentId = "winlator",
-                        title = "Winlator (Reference Runner)",
-                        repo = "brunodev85/winlator",
-                        tagName = it.tagName.ifBlank { "latest" },
-                        publishedDate = it.publishedAt?.take(10).orEmpty(),
-                        htmlUrl = it.htmlUrl.ifBlank { "https://github.com/brunodev85/winlator/releases" },
-                        recommendedAssetName = winlatorAsset?.name,
-                        recommendedAssetSizeBytes = winlatorAsset?.size ?: 0L,
-                        recommendedAssetUrl = winlatorAsset?.browserDownloadUrl,
-                        architectureNote = "Pre-compiled sideloadable companion runtime"
-                    )
-                }
-
                 val savedAt = System.currentTimeMillis()
                 val manifestJson = JSONObject().apply {
                     put("savedAt", savedAt)
                     put("wine", serializeReleaseInfo(wineInfo))
                     put("box64", serializeReleaseInfo(box64Info))
-                    if (winlatorInfo != null) {
-                        put("winlator", serializeReleaseInfo(winlatorInfo))
-                    }
                 }
                 manifestFile(context).writeText(manifestJson.toString(2))
 
-                loadLocalState(context).copy(
+                val local = loadLocalState(context)
+                local.copy(
                     isChecking = false,
                     error = null,
                     wineRelease = wineInfo,
                     box64Release = box64Info,
-                    winlatorRelease = winlatorInfo,
                     manifestSavedAt = savedAt
                 )
             }
@@ -253,28 +341,19 @@ object RuntimeManager {
                 val existing = loadLocalState(context).stagedArchives
                     .filterNot { it.fileName == entry.fileName }
                 val updated = listOf(entry) + existing
-                val arr = JSONArray()
-                updated.forEach { a ->
-                    arr.put(
-                        JSONObject().apply {
-                            put("fileName", a.fileName)
-                            put("formatLabel", a.formatLabel)
-                            put("sizeBytes", a.sizeBytes)
-                            put("sha256Short", a.sha256Short)
-                            put("uriString", a.uriString)
-                            put("stagedAt", a.stagedAt)
-                        }
-                    )
-                }
-                archivesFile(context).writeText(arr.toString(2))
+                writeStagedArchives(context, updated)
                 entry
             }
         }
 
     fun removeStagedArchive(context: Context, fileName: String) {
         val updated = loadLocalState(context).stagedArchives.filterNot { it.fileName == fileName }
+        writeStagedArchives(context, updated)
+    }
+
+    private fun writeStagedArchives(context: Context, archives: List<StagedRuntimeArchive>) {
         val arr = JSONArray()
-        updated.forEach { a ->
+        archives.forEach { a ->
             arr.put(
                 JSONObject().apply {
                     put("fileName", a.fileName)

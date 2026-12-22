@@ -81,8 +81,7 @@ data class HardwareCapabilities(
     val cpuMaxFreqMhz: List<Int>,
     val bigCoreMaskHex: String,
     val gpuDriverNote: String,
-    val bundledRuntimePresent: Boolean,
-    val installedExternalRunners: List<String>
+    val bundledRuntimePresent: Boolean
 )
 
 sealed interface InstallStage {

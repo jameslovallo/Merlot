@@ -9,7 +9,7 @@
     <string name="cd_refresh_poster">Refresh SteamGridDB poster</string>
     <string name="cd_configure_display">Display and Tensor G3 settings</string>
     <string name="empty_title">Your library is empty</string>
-    <string name="empty_subtitle">Pick a Windows .exe or .msi installer to stage a Tensor G3 container at 1200×540.</string>
+    <string name="empty_subtitle">Pick a Windows .exe or .msi installer to run it inside Merlot at 1200×540 with the bundled Wine runtime.</string>
     <string name="empty_cta">Select installer</string>
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -44,7 +46,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -62,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,9 +80,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -96,7 +100,10 @@ import com.example.data.model.VulkanBackend
 import com.example.engine.ConnectedController
 import com.example.engine.GamepadLayout
 import com.example.engine.GamepadState
+import com.example.engine.RunnerState
+import com.example.engine.RunnerStatus
 import com.example.engine.TensorG3Optimizer
+import com.example.engine.XServerHost
 import com.example.ui.components.ControllerHudPanel
 import com.example.ui.components.VirtualGamepadOverlay
 import java.io.File
@@ -105,6 +112,8 @@ import java.io.File
 fun SessionHostScreen(
     game: GameEntity,
     hardware: HardwareCapabilities,
+    runnerState: RunnerState,
+    inAppDisplay: XServerHost,
     controllers: List<ConnectedController>,
     gamepadState: GamepadState,
     gamepadLayout: GamepadLayout,
@@ -127,6 +136,11 @@ fun SessionHostScreen(
     var showTuningPanel by remember { mutableStateOf(false) }
     var showControllerPanel by remember { mutableStateOf(false) }
     var virtualPadEnabled by remember { mutableStateOf(false) }
+    val consoleScroll = rememberScrollState()
+
+    LaunchedEffect(runnerState.logs.size) {
+        consoleScroll.animateScrollTo(consoleScroll.maxValue)
+    }
 
     BackHandler {
         when {
@@ -152,6 +166,10 @@ fun SessionHostScreen(
     }
 
     val cutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+    val displayView = remember { inAppDisplay.createView(context) }
+    val displayRunning = runnerState.status == RunnerStatus.RUNNING
+    val displayVisible = displayView != null &&
+        (runnerState.status == RunnerStatus.PREPARING || displayRunning)
     val posterFile = remember(game.posterLocalPath) {
         game.posterLocalPath?.let { File(it) }?.takeIf { it.exists() }
     }
@@ -210,7 +228,15 @@ fun SessionHostScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
+                if (displayVisible && displayView != null) {
+                    AndroidView(
+                        factory = { displayView as View },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("session_xserver_view")
+                    )
+                }
+                if (!displayRunning) Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier.padding(horizontal = 32.dp)
@@ -250,17 +276,58 @@ fun SessionHostScreen(
                         textAlign = TextAlign.Center
                     )
                     Spacer(modifier = Modifier.height(10.dp))
+                    val statusColor = when (runnerState.status) {
+                        RunnerStatus.FAILED -> MaterialTheme.colorScheme.error
+                        RunnerStatus.RUNNING -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Text(
-                        text = if (hardware.bundledRuntimePresent) {
-                            "Wine/Box64 native runtime detected. Profile ready."
-                        } else {
-                            "Tensor G3 Vulkan & WoW64 profile staged (${hardware.socName} · Vulkan ${hardware.vulkanVersionLabel}). Check Wine/Box64 setup or open a companion runner to execute binaries."
-                        },
+                        text = sessionStatusText(
+                            runnerState = runnerState,
+                            bundledRuntimePresent = hardware.bundledRuntimePresent,
+                            socName = hardware.socName,
+                            vulkanVersionLabel = hardware.vulkanVersionLabel
+                        ),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = statusColor,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth(0.74f)
+                        modifier = Modifier
+                            .fillMaxWidth(0.78f)
+                            .testTag("session_status_text")
                     )
+
+                    if (runnerState.logs.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF120A0D).copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .fillMaxWidth(0.82f)
+                                .heightIn(max = 132.dp)
+                                .testTag("session_console")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .verticalScroll(consoleScroll)
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "In-app console",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                                runnerState.logs.takeLast(16).forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(16.dp))
 
@@ -301,28 +368,6 @@ fun SessionHostScreen(
                             Text("Copy profile")
                         }
 
-                        if (hardware.installedExternalRunners.isNotEmpty()) {
-                            val firstRunner = hardware.installedExternalRunners.first()
-                            val pkg = firstRunner.substringAfter("(").substringBefore(")")
-                            OutlinedButton(
-                                onClick = {
-                                    val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                                    if (launch != null) {
-                                        context.startActivity(launch)
-                                    } else {
-                                        onNotify("Couldn't open $firstRunner")
-                                    }
-                                },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .testTag("session_open_runner_button")
-                            ) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(firstRunner.substringBefore(" ("))
-                            }
-                        }
                     }
                 }
             }
@@ -343,9 +388,9 @@ fun SessionHostScreen(
             )
         }
 
-        // Floating minimal top HUD overlay
+        // Floating minimal top HUD overlay. It stays visible while the game display owns touch.
         AnimatedVisibility(
-            visible = showControls && !showTuningPanel && !showControllerPanel,
+            visible = (showControls || displayRunning) && !showTuningPanel && !showControllerPanel,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -484,6 +529,23 @@ fun SessionHostScreen(
                 contentColor = MaterialTheme.colorScheme.onSurface
             )
         }
+    }
+}
+
+private fun sessionStatusText(
+    runnerState: RunnerState,
+    bundledRuntimePresent: Boolean,
+    socName: String,
+    vulkanVersionLabel: String
+): String = when (runnerState.status) {
+    RunnerStatus.PREPARING -> runnerState.message ?: "Preparing bundled Wine runtime…"
+    RunnerStatus.RUNNING -> runnerState.message ?: "Running inside Merlot"
+    RunnerStatus.EXITED -> runnerState.message ?: "Session ended"
+    RunnerStatus.FAILED -> runnerState.message ?: "Session failed"
+    RunnerStatus.IDLE -> if (bundledRuntimePresent) {
+        "Bundled Wine, Box64 and PRoot runtime ready. Launching inside Merlot ($socName · Vulkan $vulkanVersionLabel)."
+    } else {
+        "Bundled runtime is not installed in this build. Open Wine & Box64 setup to unpack it."
     }
 }
 

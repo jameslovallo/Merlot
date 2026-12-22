@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import merlot.BundleRuntimeTask
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,9 +10,81 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// Latest in-app runtime packages. Override any of them with -Pmerlot.pkg.<id>=<url>.
+val runtimePackages = listOf(
+  mapOf(
+    "id" to "wine",
+    "title" to "Proton ARM64EC (Wine + WoW64)",
+    "url" to (providers.gradleProperty("merlot.pkg.wine").orNull
+      ?: "https://github.com/GameNative/proton-wine/releases/download/proton-11.0-3-20261222/proton-11.0-3-arm64ec.wcp"),
+    "fileName" to "proton-arm64ec.wcp"
+  ),
+  mapOf(
+    "id" to "fexcore",
+    "title" to "FEXCore (x86-64 WoW64 CPU)",
+    "url" to (providers.gradleProperty("merlot.pkg.fexcore").orNull
+      ?: "https://downloads.gamenative.app/FEXCore-2609.wcp"),
+    "fileName" to "fexcore.wcp"
+  ),
+  mapOf(
+    "id" to "wowbox64",
+    "title" to "WowBox64 (x86 WoW64 CPU)",
+    "url" to (providers.gradleProperty("merlot.pkg.wowbox64").orNull
+      ?: "https://downloads.gamenative.app/Wowbox64-0.4.4.wcp"),
+    "fileName" to "wowbox64.wcp"
+  ),
+  mapOf(
+    "id" to "box64",
+    "title" to "Box64",
+    "url" to (providers.gradleProperty("merlot.pkg.box64").orNull
+      ?: "https://downloads.gamenative.app/box64-0.4.4.wcp"),
+    "fileName" to "box64.wcp"
+  ),
+  mapOf(
+    "id" to "dxvk",
+    "title" to "DXVK (D3D9-11 to Vulkan)",
+    "url" to (providers.gradleProperty("merlot.pkg.dxvk").orNull
+      ?: "https://downloads.gamenative.app/dxwrapper/dxvk-3.2.1-gn2-arm64ec.wcp"),
+    "fileName" to "dxvk-arm64ec.wcp"
+  ),
+  mapOf(
+    "id" to "vkd3d",
+    "title" to "VKD3D-Proton (D3D12 to Vulkan)",
+    "url" to (providers.gradleProperty("merlot.pkg.vkd3d").orNull
+      ?: "https://downloads.gamenative.app/dxwrapper/vkd3d-proton-3.2-arm64ec.wcp"),
+    "fileName" to "vkd3d-arm64ec.wcp"
+  ),
+  mapOf(
+    "id" to "proot",
+    "title" to "PRoot (static ARM64)",
+    "url" to (providers.gradleProperty("merlot.pkg.proot").orNull
+      ?: "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot"),
+    "fileName" to "proot-aarch64"
+  )
+)
+
+val runtimeGenDir = layout.buildDirectory.dir("generated/merlotRuntime")
+val runtimeCacheDir = rootProject.layout.buildDirectory.dir("merlot-runtime-cache")
+
+val bundleRuntimePackages = tasks.register<BundleRuntimeTask>("bundleRuntimePackages") {
+  group = "merlot"
+  description = "Downloads the latest runtime packages and bundles them as jniLibs and assets."
+  packageIds.set(runtimePackages.map { it.getValue("id") })
+  packageTitles.set(runtimePackages.map { it.getValue("title") })
+  packageUrls.set(runtimePackages.map { it.getValue("url") })
+  packageFileNames.set(runtimePackages.map { it.getValue("fileName") })
+  cacheDir.set(runtimeCacheDir)
+  outputDir.set(runtimeGenDir)
+}
+
+tasks.named("preBuild") {
+  dependsOn(bundleRuntimePackages)
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
+  ndkVersion = "27.2.12479018"
 
   defaultConfig {
     applicationId = "com.aistudio.merlot.pxg3vk"
@@ -18,6 +92,10 @@ android {
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
+
+    ndk {
+      abiFilters += "arm64-v8a"
+    }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -59,6 +137,13 @@ android {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
   }
+  externalNativeBuild {
+    cmake {
+      // Winlator-derived in-app X server native helpers (cursor, 2D ops, socket loop).
+      path = file("src/main/cpp/winlator/CMakeLists.txt")
+      version = "3.22.1"
+    }
+  }
   buildFeatures {
     compose = true
     buildConfig = true
@@ -67,6 +152,18 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+
+  sourceSets["main"].assets.srcDir(File(runtimeGenDir.get().asFile, "assets"))
+  sourceSets["main"].jniLibs.srcDir(File(runtimeGenDir.get().asFile, "jniLibs"))
+
+  packaging {
+    jniLibs {
+      // Bundled Wine / Box64 / PRoot payloads are shipped as lib*.so so Android extracts them
+      // into nativeLibraryDir, where the app is allowed to execute them.
+      useLegacyPackaging = true
+      keepDebugSymbols += "**/*.so"
+    }
   }
 }
 

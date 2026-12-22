@@ -15,9 +15,12 @@ import com.example.data.repository.GameRepository
 import com.example.engine.GamepadController
 import com.example.engine.GamepadLayout
 import com.example.engine.GamepadState
+import com.example.engine.InAppRunner
+import com.example.engine.RunnerState
 import com.example.engine.RuntimeManager
 import com.example.engine.RuntimeSetupState
 import com.example.engine.ShortcutHelper
+import com.example.engine.XServerHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,6 +65,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     val gamepadController = GamepadController(application).also { it.startListening() }
 
+    private val runner = InAppRunner(application)
+    val runnerState: StateFlow<RunnerState> = runner.state
+    val inAppDisplay = XServerHost(application)
+
     private val _runtimeState = MutableStateFlow(RuntimeManager.loadLocalState(application))
     val runtimeState: StateFlow<RuntimeSetupState> = _runtimeState.asStateFlow()
 
@@ -70,6 +77,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         gamepadController.stopListening()
+        runner.shutdown()
+        inAppDisplay.stop()
         super.onCleared()
     }
 
@@ -91,7 +100,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             RuntimeManager.fetchLatestReleases(getApplication())
                 .onSuccess { updated ->
                     _runtimeState.value = updated
-                    _snackbarEvents.emit("Fetched latest Wine WoW64 & Box64 release info")
+                    _snackbarEvents.emit("Fetched latest upstream Wine & Box64 release info")
                 }
                 .onFailure { err ->
                     _runtimeState.value = _runtimeState.value.copy(
@@ -99,6 +108,34 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                         error = "Couldn't reach GitHub releases: ${err.message ?: "network error"}"
                     )
                 }
+        }
+    }
+
+    fun installBundledRuntime() {
+        if (_runtimeState.value.isInstalling) return
+        viewModelScope.launch {
+            _runtimeState.value = _runtimeState.value.copy(
+                isInstalling = true,
+                installProgress = 0f,
+                installStep = "Preparing root filesystem…",
+                error = null
+            )
+            RuntimeManager.installBundledRuntime(getApplication()) { step, progress ->
+                _runtimeState.value = _runtimeState.value.copy(
+                    isInstalling = true,
+                    installStep = step,
+                    installProgress = progress
+                )
+            }.onSuccess {
+                _runtimeState.value = RuntimeManager.loadLocalState(getApplication())
+                _snackbarEvents.emit("Bundled in-app runtime is ready")
+            }.onFailure { err ->
+                _runtimeState.value = _runtimeState.value.copy(
+                    isInstalling = false,
+                    installStep = null,
+                    error = err.message ?: "Could not unpack the bundled runtime"
+                )
+            }
         }
     }
 
@@ -220,6 +257,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.deleteGame(target)
             if (_activeSessionGame.value?.id == target.id) {
+                inAppDisplay.stop()
                 _activeSessionGame.value = null
             }
             _snackbarEvents.emit("Removed ${target.title}")
@@ -252,10 +290,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     fun launchGame(game: GameEntity) {
         _hardware.value = repository.probeHardware()
+        val displayReady = inAppDisplay.start(game.displayWidth, game.displayHeight)
+        if (!displayReady) {
+            emitMessage("In-app X server could not start; the session will run without a display")
+        }
         _activeSessionGame.value = game
         viewModelScope.launch {
             repository.markLaunched(game.id)
         }
+        runner.start(game)
     }
 
     fun launchGameById(gameId: String) {
@@ -263,13 +306,19 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             val found = repository.getGameById(gameId)
             if (found != null) {
                 _hardware.value = repository.probeHardware()
+                if (!inAppDisplay.start(found.displayWidth, found.displayHeight)) {
+                    emitMessage("In-app X server could not start; the session will run without a display")
+                }
                 _activeSessionGame.value = found
                 repository.markLaunched(found.id)
+                runner.start(found)
             }
         }
     }
 
     fun exitSession() {
+        runner.stop()
+        inAppDisplay.stop()
         _activeSessionGame.value = null
     }
 

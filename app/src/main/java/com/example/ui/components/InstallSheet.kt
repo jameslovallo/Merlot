@@ -419,7 +419,7 @@ private fun InstallConfirmContent(
                 .testTag("install_runtime_setup_button")
         ) {
             Text(
-                text = "Check latest Wine WoW64 & Box64 releases →",
+                text = "In-app Wine & Box64 runtime setup →",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.secondary
             )

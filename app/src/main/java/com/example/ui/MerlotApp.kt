@@ -34,6 +34,7 @@ fun MerlotApp(
     val pendingDeleteGame by viewModel.pendingDeleteGame.collectAsStateWithLifecycle()
     val runtimeState by viewModel.runtimeState.collectAsStateWithLifecycle()
     val showRuntimeSheet by viewModel.showRuntimeSheet.collectAsStateWithLifecycle()
+    val runnerState by viewModel.runnerState.collectAsStateWithLifecycle()
 
     val controllers by viewModel.gamepadController.controllers.collectAsStateWithLifecycle()
     val gamepadState by viewModel.gamepadController.state.collectAsStateWithLifecycle()
@@ -60,6 +61,8 @@ fun MerlotApp(
             SessionHostScreen(
                 game = sessionGame,
                 hardware = hardware,
+                runnerState = runnerState,
+                inAppDisplay = viewModel.inAppDisplay,
                 controllers = controllers,
                 gamepadState = gamepadState,
                 gamepadLayout = gamepadLayout,
@@ -107,6 +110,7 @@ fun MerlotApp(
         RuntimeSetupSheet(
             state = runtimeState,
             onCheckLatest = viewModel::checkLatestRuntimes,
+            onInstallBundled = viewModel::installBundledRuntime,
             onImportArchive = onPickRuntimeArchive,
             onRemoveArchive = viewModel::removeStagedArchive,
             onDismiss = viewModel::dismissRuntimeSheet
