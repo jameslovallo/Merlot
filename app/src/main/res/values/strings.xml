@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Merlot</string>
+    <string name="cd_add_game">Install Windows game</string>
+    <string name="cd_game_poster">%1$s poster</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_delete_game">Delete game</string>
+    <string name="cd_add_shortcut">Create launcher shortcut</string>
+    <string name="cd_refresh_poster">Refresh SteamGridDB poster</string>
+    <string name="cd_configure_display">Display and Tensor G3 settings</string>
+    <string name="empty_title">Your library is empty</string>
+    <string name="empty_subtitle">Pick a Windows .exe or .msi installer to stage a Tensor G3 container at 1200×540.</string>
+    <string name="empty_cta">Select installer</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_install">Stage &amp; Install</string>
+    <string name="action_launch">Launch</string>
+    <string name="action_create_shortcut">Add to home screen</string>
+    <string name="shortcut_added">Shortcut requested for %1$s</string>
+    <string name="shortcut_unsupported">Pinned shortcuts aren\'t supported by your launcher</string>
+    <string name="delete_confirm_title">Remove %1$s?</string>
+    <string name="delete_confirm_body">This deletes the game entry, cached poster, and its local container prefix.</string>
+    <string name="install_sheet_title">Install Game</string>
+    <string name="default_resolution_label">1200×540</string>
+</resources>
+

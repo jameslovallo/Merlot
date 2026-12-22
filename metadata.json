@@ -1,0 +1,6 @@
+{
+  "name": "Merlot",
+  "description": "Windows game library and installer launcher tuned for Pixel 8 Tensor G3 and Vulkan graphics with SteamGridDB poster fetching and 1200x540 fullscreen virtual display.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
