@@ -25,7 +25,9 @@ Merlot bundles PRoot and its loader to run the Wine root filesystem:
 - License: GNU General Public License, version 2 or later (see the upstream `COPYING` file)
 - Changes made for Merlot: the binaries are cross-compiled with Android NDK r27 for Android API 24
   and arm64-v8a, with 16 KB page alignment. `PROOT_UNBUNDLE_LOADER` is set to `/unused`; the app
-  passes the loader path at run time through `PROOT_LOADER`.
+  passes the loader path at run time through `PROOT_LOADER`. The `PT_TLS` program header alignment
+  of `libmw_proot.so` is patched from 8 to 64 bytes after linking (same change as
+  `termux-elf-cleaner`), because Android Bionic requires at least 64-byte TLS alignment on ARM64.
 
 PRoot is statically linked with talloc 2.5.0:
 
