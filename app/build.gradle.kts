@@ -53,13 +53,6 @@ val runtimePackages = listOf(
     "url" to (providers.gradleProperty("merlot.pkg.vkd3d").orNull
       ?: "https://downloads.gamenative.app/dxwrapper/vkd3d-proton-3.2-arm64ec.wcp"),
     "fileName" to "vkd3d-arm64ec.wcp"
-  ),
-  mapOf(
-    "id" to "proot",
-    "title" to "PRoot (static ARM64)",
-    "url" to (providers.gradleProperty("merlot.pkg.proot").orNull
-      ?: "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot"),
-    "fileName" to "proot-aarch64"
   )
 )
 

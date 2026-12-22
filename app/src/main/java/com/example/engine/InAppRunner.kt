@@ -186,7 +186,9 @@ class InAppRunner(private val context: Context) {
                 ?: error("No bundled runtime manifest in this APK")
             val nativeDir = RuntimeBundle.nativeLibDir(context)
             val proot = File(nativeDir, RuntimeBundle.PROOT_LIB)
+            val prootLoader = File(nativeDir, RuntimeBundle.PROOT_LOADER_LIB)
             require(proot.exists()) { "PRoot binary is not bundled" }
+            require(prootLoader.exists()) { "PRoot loader is not bundled" }
 
             val runtimeDir = RuntimeManager.runtimeDir(context)
             val rootfs = RuntimeManager.rootfsDir(context)
@@ -201,13 +203,18 @@ class InAppRunner(private val context: Context) {
 
             val command = mutableListOf<String>()
             command += proot.absolutePath
+            command += "--kill-on-exit"
             command += listOf("-r", rootfs.absolutePath)
             command += listOf("-w", prefixGuest)
 
             // Android system runtime: bionic linker64, libc and Vulkan/EGL libraries.
-            command += listOf("-b", "/system:/system")
-            if (File("/linkerconfig").exists()) {
-                command += listOf("-b", "/linkerconfig:/linkerconfig")
+            // /linkerconfig is not bound: Android denies apps access to that directory. The
+            // linker falls back to its default configuration and still finds libraries in
+            // /apex and /system.
+            for (dir in listOf("/system", "/apex", "/vendor", "/product", "/system_ext", "/odm")) {
+                if (File(dir).isDirectory) {
+                    command += listOf("-b", "$dir:$dir")
+                }
             }
             command += listOf("-b", "/dev:/dev")
             command += listOf("-b", "/proc:/proc")
@@ -246,7 +253,7 @@ class InAppRunner(private val context: Context) {
             env["WINEARCH"] = "win64"
             env["WINEDEBUG"] = "-all"
             env["PROOT_TMP_DIR"] = tmpDir.absolutePath
-            env["PROOT_NO_SECCOMP"] = "1"
+            env["PROOT_LOADER"] = prootLoader.absolutePath
             env["LD_LIBRARY_PATH"] = "/opt/wine/lib/wine/aarch64-unix"
             env["XUSERFILESEARCHPATH"] = "/opt/wine/share/wine"
 

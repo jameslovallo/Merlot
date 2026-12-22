@@ -92,6 +92,7 @@ object RuntimeManager {
     fun hasBundledNativeRuntime(context: Context): Boolean {
         val nativeDir = RuntimeBundle.nativeLibDir(context)
         return File(nativeDir, RuntimeBundle.PROOT_LIB).exists() &&
+            File(nativeDir, RuntimeBundle.PROOT_LOADER_LIB).exists() &&
             File(nativeDir, RuntimeBundle.WINE_LIB).exists() &&
             File(nativeDir, RuntimeBundle.BOX64_LIB).exists()
     }
@@ -111,6 +112,7 @@ object RuntimeManager {
         }
         val nativeDir = RuntimeBundle.nativeLibDir(context)
         if (!File(nativeDir, RuntimeBundle.PROOT_LIB).exists()) return false
+        if (!File(nativeDir, RuntimeBundle.PROOT_LOADER_LIB).exists()) return false
         if (!File(nativeDir, RuntimeBundle.WINE_LIB).exists()) return false
         val rootfs = rootfsDir(context)
         if (!File(rootfs, "opt/wine/share/wine/wine.inf").exists()) return false
@@ -129,8 +131,12 @@ object RuntimeManager {
             val bundle = RuntimeBundle.load(context)
                 ?: error("This APK has no bundled runtime manifest (assets/runtime/bundle.json).")
             val nativeDir = RuntimeBundle.nativeLibDir(context)
-            val missing = listOf(RuntimeBundle.PROOT_LIB, RuntimeBundle.WINE_LIB, RuntimeBundle.BOX64_LIB)
-                .firstOrNull { !File(nativeDir, it).exists() }
+            val missing = listOf(
+                RuntimeBundle.PROOT_LIB,
+                RuntimeBundle.PROOT_LOADER_LIB,
+                RuntimeBundle.WINE_LIB,
+                RuntimeBundle.BOX64_LIB
+            ).firstOrNull { !File(nativeDir, it).exists() }
             if (missing != null) {
                 error("Bundled runtime library $missing is missing from this APK.")
             }

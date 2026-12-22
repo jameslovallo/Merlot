@@ -34,6 +34,7 @@ data class RuntimeBundleManifest(
 object RuntimeBundle {
     const val BUNDLE_ASSET = "runtime/bundle.json"
     const val PROOT_LIB = "libmw_proot.so"
+    const val PROOT_LOADER_LIB = "libmw_proot_loader.so"
     const val WINE_LIB = "libmw_wine_lib_wine_aarch64_unix_wine.so"
     const val BOX64_LIB = "libmw_box64_box64.so"
 
