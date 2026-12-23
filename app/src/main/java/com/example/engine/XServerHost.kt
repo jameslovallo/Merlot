@@ -36,9 +36,15 @@ class XServerHost(private val context: Context) {
     val isRunning: Boolean
         @Synchronized get() = server != null
 
+    /** Reason the last [start] call failed, for the UI snackbar and logs. */
+    @Volatile
+    var lastError: String? = null
+        private set
+
     @Synchronized
     fun start(width: Int, height: Int): Boolean {
         stopLocked()
+        lastError = null
         return runCatching {
             val info = ScreenInfo(width, height)
             val socketConfig = UnixSocketConfig.create(
@@ -61,6 +67,7 @@ class XServerHost(private val context: Context) {
             true
         }.getOrElse { err ->
             Log.e(TAG, "In-app X server failed to start", err)
+            lastError = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
             stopLocked()
             false
         }

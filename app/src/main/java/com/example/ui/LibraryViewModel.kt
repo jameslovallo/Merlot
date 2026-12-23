@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = GameRepository(
@@ -74,6 +75,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _showRuntimeSheet = MutableStateFlow(false)
     val showRuntimeSheet: StateFlow<Boolean> = _showRuntimeSheet.asStateFlow()
+
+    init {
+        // Move prefixes created by older builds to the short host path that Wine needs for its
+        // Unix socket (sockaddr_un.sun_path is limited to 107 bytes).
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { repository.migrateContainerPaths() }
+        }
+    }
 
     override fun onCleared() {
         gamepadController.stopListening()
@@ -289,30 +298,46 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun launchGame(game: GameEntity) {
-        _hardware.value = repository.probeHardware()
-        val displayReady = inAppDisplay.start(game.displayWidth, game.displayHeight)
-        if (!displayReady) {
-            emitMessage("In-app X server could not start; the session will run without a display")
-        }
-        _activeSessionGame.value = game
         viewModelScope.launch {
-            repository.markLaunched(game.id)
+            val prepared = withContext(Dispatchers.IO) {
+                _hardware.value = repository.probeHardware()
+                repository.ensureContainerPath(game)
+            }
+            val displayReady = inAppDisplay.start(prepared.displayWidth, prepared.displayHeight)
+            if (!displayReady) {
+                emitMessage(displayError("In-app X server could not start"))
+            }
+            _activeSessionGame.value = prepared
+            repository.markLaunched(prepared.id)
+            runner.start(prepared)
         }
-        runner.start(game)
     }
 
     fun launchGameById(gameId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val found = repository.getGameById(gameId)
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                repository.getGameById(gameId)?.let { game ->
+                    _hardware.value = repository.probeHardware()
+                    repository.ensureContainerPath(game)
+                }
+            }
             if (found != null) {
-                _hardware.value = repository.probeHardware()
                 if (!inAppDisplay.start(found.displayWidth, found.displayHeight)) {
-                    emitMessage("In-app X server could not start; the session will run without a display")
+                    emitMessage(displayError("In-app X server could not start"))
                 }
                 _activeSessionGame.value = found
                 repository.markLaunched(found.id)
                 runner.start(found)
             }
+        }
+    }
+
+    private fun displayError(prefix: String): String {
+        val detail = inAppDisplay.lastError
+        return if (detail.isNullOrBlank()) {
+            "$prefix; the session will run without a display"
+        } else {
+            "$prefix ($detail); the session will run without a display"
         }
     }
 

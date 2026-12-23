@@ -56,6 +56,23 @@ val runtimePackages = listOf(
   )
 )
 
+// Bionic X11 client libraries from Termux that Wine's winex11.so needs at run time.
+val x11TermuxPackages = listOf(
+  "libx11",
+  "libxext",
+  "libxcb",
+  "libxau",
+  "libxdmcp",
+  "libandroid-support",
+  "libxfixes",
+  "libxrender",
+  "libxrandr",
+  "libxcursor",
+  "libxi"
+)
+val termuxRepoBaseUrl = "https://packages-cf.termux.dev/apt/termux-main"
+val termuxPackagesIndexUrl = "$termuxRepoBaseUrl/dists/stable/main/binary-aarch64/Packages"
+
 val runtimeGenDir = layout.buildDirectory.dir("generated/merlotRuntime")
 val runtimeCacheDir = rootProject.layout.buildDirectory.dir("merlot-runtime-cache")
 
@@ -68,6 +85,9 @@ val bundleRuntimePackages = tasks.register<BundleRuntimeTask>("bundleRuntimePack
   packageFileNames.set(runtimePackages.map { it.getValue("fileName") })
   cacheDir.set(runtimeCacheDir)
   outputDir.set(runtimeGenDir)
+  termuxPackages.set(x11TermuxPackages)
+  termuxRepoUrl.set(termuxRepoBaseUrl)
+  termuxIndexUrl.set(termuxPackagesIndexUrl)
 }
 
 tasks.named("preBuild") {

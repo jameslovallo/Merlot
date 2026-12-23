@@ -7,7 +7,6 @@ import com.winlator.winhandler.WinHandler;
 import com.winlator.xserver.extensions.BigReqExtension;
 import com.winlator.xserver.extensions.DRI3Extension;
 import com.winlator.xserver.extensions.Extension;
-import com.winlator.xserver.extensions.GLXExtension;
 import com.winlator.xserver.extensions.GenericEventExtension;
 import com.winlator.xserver.extensions.MITSHMExtension;
 import com.winlator.xserver.extensions.PresentExtension;
@@ -190,13 +189,13 @@ public class XServer {
 
     private Extension[] setupExtensions() {
         byte opcode = Extension.START_MAJOR_OPCODE;
-        // DRI3, Present and MIT-SHM need native shared-memory helpers that Merlot does not bundle
-        // yet. Without them clients use the normal XPutImage path instead.
+        // DRI3, Present, MIT-SHM and GLX need native helpers that Merlot does not bundle
+        // (GLXExtension loads libgladiorenderer, which is not built). Without them clients use
+        // the normal XPutImage path and software rendering instead.
         Extension[] extensions = new Extension[]{
             new BigReqExtension(this, opcode--),
             new SyncExtension(this, opcode--),
             new XComposite(this, opcode--),
-            new GLXExtension(this, opcode--),
             new GenericEventExtension(this, opcode--),
             new XInputExtension(this, opcode--)
         };

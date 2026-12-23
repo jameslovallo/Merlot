@@ -10,6 +10,7 @@ import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStre
 import org.gradle.api.DefaultTask;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.provider.ListProperty;
+import org.gradle.api.provider.Property;
 import org.gradle.api.tasks.Input;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.OutputDirectory;
@@ -20,6 +21,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -59,6 +61,16 @@ public abstract class BundleRuntimeTask extends DefaultTask {
 
     @Input
     public abstract ListProperty<String> getPackageFileNames();
+
+    /** Termux packages (bionic .deb) whose usr/lib/*.so files are bundled into /opt/wine/lib. */
+    @Input
+    public abstract ListProperty<String> getTermuxPackages();
+
+    @Input
+    public abstract Property<String> getTermuxRepoUrl();
+
+    @Input
+    public abstract Property<String> getTermuxIndexUrl();
 
     @Internal
     public abstract DirectoryProperty getCacheDir();
@@ -222,6 +234,21 @@ public abstract class BundleRuntimeTask extends DefaultTask {
             components.add(component);
         }
 
+        // X11 client libraries for Wine's winex11.so (Termux bionic packages).
+        List<String> termuxPackages = getTermuxPackages().get();
+        if (!termuxPackages.isEmpty()) {
+            bundleTermuxLibs(
+                termuxPackages,
+                getTermuxIndexUrl().get(),
+                getTermuxRepoUrl().get(),
+                cacheDir,
+                jniDir,
+                libBindings,
+                bindingKeys,
+                components
+            );
+        }
+
         Map<String, Object> manifest = new LinkedHashMap<>();
         manifest.put("generatedAt", System.currentTimeMillis());
         manifest.put("components", components);
@@ -236,6 +263,213 @@ public abstract class BundleRuntimeTask extends DefaultTask {
             "Merlot runtime bundled: {} native payloads, {} data files, {} packages",
             libBindings.size(), dataFiles.size(), components.size()
         );
+    }
+
+    /**
+     * Downloads the Termux package index, resolves each requested package, and packs every
+     * usr/lib/lib*.so* file from the .deb into jniLibs, bound to /opt/wine/lib/<name>.
+     */
+    private void bundleTermuxLibs(
+        List<String> packageNames,
+        String indexUrl,
+        String repoUrl,
+        File cacheDir,
+        File jniDir,
+        List<Map<String, Object>> libBindings,
+        Set<String> bindingKeys,
+        List<Map<String, Object>> components
+    ) throws IOException {
+        File indexFile = download(cacheDir, indexUrl, "termux-Packages-aarch64");
+        Map<String, Map<String, String>> index = parsePackageIndex(
+            new String(Files.readAllBytes(indexFile.toPath()), StandardCharsets.UTF_8)
+        );
+        long totalSize = 0L;
+        List<String> versions = new ArrayList<>();
+        for (String pkg : packageNames) {
+            Map<String, String> meta = index.get(pkg);
+            if (meta == null) {
+                getLogger().warn("Merlot runtime: Termux package {} is not in the index, skipping", pkg);
+                continue;
+            }
+            String filename = meta.get("Filename");
+            if (filename == null) throw new IOException("Termux package has no Filename: " + pkg);
+            String version = meta.getOrDefault("Version", "latest");
+            File deb = download(cacheDir, repoUrl + "/" + filename, "termux-" + pkg + ".deb");
+            totalSize += deb.length();
+            versions.add(pkg + " " + version);
+            extractDebLibraries(deb, pkg, cacheDir, jniDir, libBindings, bindingKeys);
+            getLogger().lifecycle("Merlot runtime: bundled Termux {} ({})", pkg, version);
+        }
+        Map<String, Object> component = new LinkedHashMap<>();
+        component.put("id", "x11libs");
+        component.put("title", "X11 client libraries (Termux)");
+        component.put("version", "aarch64");
+        component.put("description", "Bionic X11 libraries for Wine's winex11 driver: " + String.join(", ", versions));
+        component.put("url", indexUrl);
+        component.put("size", totalSize);
+        components.add(component);
+    }
+
+    private static Map<String, Map<String, String>> parsePackageIndex(String text) {
+        Map<String, Map<String, String>> result = new LinkedHashMap<>();
+        for (String block : text.split("\n\n")) {
+            Map<String, String> fields = new LinkedHashMap<>();
+            for (String line : block.split("\n")) {
+                if (line.isEmpty() || line.charAt(0) == ' ' || line.charAt(0) == '\t') continue;
+                int colon = line.indexOf(':');
+                if (colon <= 0) continue;
+                fields.put(line.substring(0, colon), line.substring(colon + 1).trim());
+            }
+            String name = fields.get("Package");
+            if (name != null) result.put(name, fields);
+        }
+        return result;
+    }
+
+    /** Unpacks a .deb (ar archive), reads data.tar.*, and bundles usr/lib/lib*.so* into jniLibs. */
+    private void extractDebLibraries(
+        File deb,
+        String pkg,
+        File cacheDir,
+        File jniDir,
+        List<Map<String, Object>> libBindings,
+        Set<String> bindingKeys
+    ) throws IOException {
+        File scratch = new File(cacheDir, "scratch-termux-" + pkg);
+        deleteRecursively(scratch);
+        mkdirs(scratch);
+        try (InputStream debIn = new BufferedInputStream(new FileInputStream(deb))) {
+            byte[] magic = readFully(debIn, 8);
+            if (magic == null || !new String(magic, StandardCharsets.US_ASCII).equals("!<arch>\n")) {
+                throw new IOException("Not a Debian package: " + deb);
+            }
+            while (true) {
+                byte[] header = readFully(debIn, 60);
+                if (header == null) break;
+                String name = new String(header, 0, 16, StandardCharsets.US_ASCII).trim();
+                if (name.endsWith("/")) name = name.substring(0, name.length() - 1);
+                long size = Long.parseLong(new String(header, 48, 10, StandardCharsets.US_ASCII).trim());
+                if (name.startsWith("data.tar")) {
+                    InputStream data = new LimitedInputStream(debIn, size);
+                    if (name.endsWith(".xz")) {
+                        data = new XZCompressorInputStream(new BufferedInputStream(data), true);
+                    } else if (name.endsWith(".gz")) {
+                        data = new GzipCompressorInputStream(new BufferedInputStream(data));
+                    } else if (name.endsWith(".zst")) {
+                        data = new ZstdCompressorInputStream(new BufferedInputStream(data));
+                    }
+                    extractTermuxLibEntry(data, scratch, pkg, jniDir, libBindings, bindingKeys);
+                    break;
+                }
+                skipFully(debIn, size + (size & 1L));
+            }
+        } finally {
+            deleteRecursively(scratch);
+        }
+    }
+
+    private void extractTermuxLibEntry(
+        InputStream data,
+        File scratch,
+        String pkg,
+        File jniDir,
+        List<Map<String, Object>> libBindings,
+        Set<String> bindingKeys
+    ) throws IOException {
+        String prefix = "data/data/com.termux/files/usr/lib/";
+        Map<String, String> symlinks = new LinkedHashMap<>();
+        Map<String, String> libNames = new LinkedHashMap<>();
+        File tmp = new File(scratch, "entry.bin");
+        try (TarArchiveInputStream tar = new TarArchiveInputStream(data)) {
+            TarArchiveEntry entry;
+            while ((entry = tar.getNextEntry()) != null) {
+                String path = normalize(entry.getName());
+                if (!path.startsWith(prefix)) continue;
+                String leaf = path.substring(prefix.length());
+                if (leaf.isEmpty() || leaf.indexOf('/') >= 0) continue;
+                if (!leaf.startsWith("lib") || !leaf.contains(".so")) continue;
+                if (entry.isSymbolicLink()) {
+                    symlinks.put(leaf, entry.getLinkName());
+                    continue;
+                }
+                if (!entry.isFile()) continue;
+                try (OutputStream os = new FileOutputStream(tmp)) {
+                    copyStream(tar, os);
+                }
+                String libName = registerLib(
+                    jniDir, pkg, "lib/" + leaf, tmp, "/opt/wine/lib/" + leaf, libBindings, bindingKeys
+                );
+                libNames.put(leaf, libName);
+            }
+        }
+        // Termux debs may ship aliases as symlinks (for example libX11.so.6 -> libX11.so).
+        for (Map.Entry<String, String> link : symlinks.entrySet()) {
+            String resolved = resolveLibLink(link.getKey(), symlinks);
+            String libName = libNames.get(resolved);
+            if (libName != null) {
+                registerBinding(libName, "/opt/wine/lib/" + link.getKey(), libBindings, bindingKeys);
+            }
+        }
+    }
+
+    private static String resolveLibLink(String leaf, Map<String, String> symlinks) {
+        String current = leaf;
+        for (int depth = 0; depth < 10; depth++) {
+            String target = symlinks.get(current);
+            if (target == null) return current;
+            int slash = target.lastIndexOf('/');
+            current = slash >= 0 ? target.substring(slash + 1) : target;
+        }
+        return current;
+    }
+
+    private static byte[] readFully(InputStream in, int length) throws IOException {
+        byte[] buf = new byte[length];
+        int got = 0;
+        while (got < length) {
+            int r = in.read(buf, got, length - got);
+            if (r < 0) return null;
+            got += r;
+        }
+        return buf;
+    }
+
+    private static void skipFully(InputStream in, long length) throws IOException {
+        long remaining = length;
+        while (remaining > 0) {
+            long skipped = in.skip(remaining);
+            if (skipped <= 0) {
+                if (in.read() < 0) return;
+                skipped = 1;
+            }
+            remaining -= skipped;
+        }
+    }
+
+    private static final class LimitedInputStream extends FilterInputStream {
+        private long remaining;
+
+        LimitedInputStream(InputStream in, long limit) {
+            super(in);
+            this.remaining = limit;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int value = super.read();
+            if (value >= 0) remaining--;
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buf, int offset, int length) throws IOException {
+            if (remaining <= 0) return -1;
+            int wanted = (int) Math.min(length, remaining);
+            int read = super.read(buf, offset, wanted);
+            if (read > 0) remaining -= read;
+            return read;
+        }
     }
 
     private static String registerLib(

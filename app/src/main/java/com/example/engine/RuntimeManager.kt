@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.data.local.GameEntity
 import com.example.data.remote.GitHubAsset
 import com.example.data.remote.GitHubReleasesClient
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +77,47 @@ object RuntimeManager {
 
     fun rootfsDir(context: Context): File =
         File(runtimeDir(context), "rootfs").apply { mkdirs() }
+
+    /**
+     * Host-side prefix directory for a game. The path is intentionally short (about 52 bytes):
+     * Wine puts its Unix socket at WINEPREFIX/.wineserver/server-<dev>-<ino>/socket, and a host
+     * path longer than 107 bytes does not fit in sockaddr_un.sun_path. PRoot then moves the
+     * socket to a temporary path that other sessions cannot reach, which makes Wine fail with
+     * "a wine server seems to be running, but I cannot connect to it".
+     */
+    fun shortContainerDir(context: Context, gameId: String): File {
+        val shortId = gameId.lowercase()
+            .filter { it in 'a'..'z' || it in '0'..'9' }
+            .take(10)
+            .ifEmpty { "game" }
+        return File(context.applicationInfo.dataDir, "p/$shortId")
+    }
+
+    /**
+     * Moves a legacy prefix (files/prefixes/<uuid>) to the short host path and returns the game
+     * with the updated [GameEntity.containerPath]. Existing prefixes are moved in place, so
+     * installed games keep their files.
+     */
+    @Synchronized
+    fun migrateContainerPath(context: Context, game: GameEntity): GameEntity {
+        val target = shortContainerDir(context, game.id)
+        val legacy = File(game.containerPath)
+        if (legacy.absolutePath == target.absolutePath) {
+            target.mkdirs()
+            return game
+        }
+        if (!target.exists() && legacy.exists()) {
+            target.parentFile?.mkdirs()
+            if (!legacy.renameTo(target)) {
+                runCatching {
+                    legacy.copyRecursively(target, overwrite = true)
+                    legacy.deleteRecursively()
+                }
+            }
+        }
+        target.mkdirs()
+        return game.copy(containerPath = target.absolutePath)
+    }
 
     private fun manifestFile(context: Context): File =
         File(runtimeDir(context), "release_manifest.json")

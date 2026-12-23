@@ -15,6 +15,9 @@ interface GameDao {
     @Query("SELECT * FROM games WHERE id = :id LIMIT 1")
     suspend fun getGameById(id: String): GameEntity?
 
+    @Query("SELECT * FROM games")
+    suspend fun getAllGames(): List<GameEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGame(game: GameEntity)
 

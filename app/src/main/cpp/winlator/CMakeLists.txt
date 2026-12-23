@@ -26,4 +26,8 @@ target_link_libraries(winlator
                       GLESv2
                       GLESv3)
 
+# Loaded by Wine's winex11.so (libandroid-sysvshm.so); see src/android_sysvshm.c.
+add_library(android_sysvshm SHARED src/android_sysvshm.c)
+target_link_options(android_sysvshm PRIVATE -Wl,-z,max-page-size=16384)
+
 target_link_options(winlator PRIVATE -Wl,-z,max-page-size=16384)

@@ -38,7 +38,12 @@ public class GLXExtension extends Extension {
     };
 
     static {
-        System.loadLibrary("gladiorenderer");
+        try {
+            System.loadLibrary("gladiorenderer");
+        } catch (UnsatisfiedLinkError ignored) {
+            // Merlot does not bundle libgladiorenderer and does not register GLX.
+            // Keep this class loadable in case a client or resource still references it.
+        }
     }
 
     public GLXExtension(XServer xServer, byte majorOpcode) {

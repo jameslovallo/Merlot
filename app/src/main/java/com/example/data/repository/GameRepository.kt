@@ -8,6 +8,7 @@ import com.example.data.model.InstallerInspection
 import com.example.data.model.PosterFetchResult
 import com.example.data.remote.SteamGridDbClient
 import com.example.engine.InstallerInspector
+import com.example.engine.RuntimeManager
 import com.example.engine.TensorG3Optimizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -43,7 +44,7 @@ class GameRepository(
         onProgress: (stepLabel: String, progress: Float) -> Unit
     ): Pair<GameEntity, PosterFetchResult> = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
-        val containerDir = File(context.filesDir, "prefixes/$id")
+        val containerDir = RuntimeManager.shortContainerDir(context, id)
         val hw = TensorG3Optimizer.probeHardware(context)
 
         onProgress("Creating Wine/Box64 container prefix…", 0.22f)
@@ -109,10 +110,25 @@ class GameRepository(
         result
     }
 
+    /**
+     * Keeps [containerPath] on the short host path and moves a legacy prefix in place. Returns
+     * the updated entity and saves it when the path changed.
+     */
+    suspend fun ensureContainerPath(game: GameEntity): GameEntity = withContext(Dispatchers.IO) {
+        val migrated = RuntimeManager.migrateContainerPath(context, game)
+        if (migrated !== game) gameDao.updateGame(migrated)
+        migrated
+    }
+
+    suspend fun migrateContainerPaths() = withContext(Dispatchers.IO) {
+        gameDao.getAllGames().forEach { ensureContainerPath(it) }
+    }
+
     suspend fun updateGameConfig(updated: GameEntity): GameEntity = withContext(Dispatchers.IO) {
-        TensorG3Optimizer.writeContainerConfigs(updated)
-        gameDao.updateGame(updated)
-        updated
+        val prepared = ensureContainerPath(updated)
+        TensorG3Optimizer.writeContainerConfigs(prepared)
+        gameDao.updateGame(prepared)
+        prepared
     }
 
     suspend fun markLaunched(id: String) = withContext(Dispatchers.IO) {
@@ -123,6 +139,8 @@ class GameRepository(
         gameDao.deleteGameById(game.id)
         runCatching {
             File(game.containerPath).deleteRecursively()
+            val shortDir = RuntimeManager.shortContainerDir(context, game.id)
+            if (shortDir.absolutePath != game.containerPath) shortDir.deleteRecursively()
         }
         game.posterLocalPath?.let { path ->
             runCatching { File(path).delete() }
